@@ -52,7 +52,7 @@ export function listReviewablePlanProposals(
   for (const statement of patch.ifThenStatements ?? []) {
     proposals.push({
       id: `ifthen:${statement.id}`,
-      label: "Save if-then plan",
+      label: "If-then",
       preview: `If ${statement.cue}, then ${statement.response}`,
       patch: {
         ...shared,
@@ -64,7 +64,7 @@ export function listReviewablePlanProposals(
   for (const degraded of patch.degradedModePlans ?? []) {
     proposals.push({
       id: `degraded:${degraded.id}`,
-      label: "Save degraded mode",
+      label: "Degraded mode",
       preview: `${degraded.trigger} -> ${degraded.minimumAction}`,
       patch: {
         ...shared,
@@ -76,7 +76,7 @@ export function listReviewablePlanProposals(
   for (const friction of patch.frictionAudit ?? []) {
     proposals.push({
       id: `friction:${friction.id}`,
-      label: "Save friction audit",
+      label: "Friction audit",
       preview: `${friction.obstacle} -> ${friction.mitigation}`,
       patch: {
         ...shared,
@@ -88,7 +88,7 @@ export function listReviewablePlanProposals(
   for (const stress of patch.stressTests ?? []) {
     proposals.push({
       id: `stress:${stress.id}`,
-      label: "Save stress test",
+      label: "Stress test",
       preview: `${stress.scenario} -> ${stress.response}`,
       patch: {
         ...shared,
@@ -98,6 +98,54 @@ export function listReviewablePlanProposals(
   }
 
   return proposals;
+}
+
+export function mergeReviewableProposalPatches(proposals: ReviewablePlanProposal[]) {
+  const merged = proposals.reduce<PlanPatch>((current, proposal) => {
+    const patch = proposal.patch;
+
+    return {
+      title: current.title ?? patch.title,
+      goalStatement: current.goalStatement ?? patch.goalStatement,
+      identityAnchor: current.identityAnchor ?? patch.identityAnchor,
+      contextSnapshot: current.contextSnapshot ?? patch.contextSnapshot,
+      blockers: current.blockers ?? patch.blockers,
+      ifThenStatements: [
+        ...(current.ifThenStatements ?? []),
+        ...(patch.ifThenStatements ?? [])
+      ],
+      degradedModePlans: [
+        ...(current.degradedModePlans ?? []),
+        ...(patch.degradedModePlans ?? [])
+      ],
+      frictionAudit: [
+        ...(current.frictionAudit ?? []),
+        ...(patch.frictionAudit ?? [])
+      ],
+      stressTests: [
+        ...(current.stressTests ?? []),
+        ...(patch.stressTests ?? [])
+      ]
+    };
+  }, {});
+
+  if (!merged.ifThenStatements?.length) {
+    delete merged.ifThenStatements;
+  }
+
+  if (!merged.degradedModePlans?.length) {
+    delete merged.degradedModePlans;
+  }
+
+  if (!merged.frictionAudit?.length) {
+    delete merged.frictionAudit;
+  }
+
+  if (!merged.stressTests?.length) {
+    delete merged.stressTests;
+  }
+
+  return merged;
 }
 
 function nonEmptyString(value: unknown) {

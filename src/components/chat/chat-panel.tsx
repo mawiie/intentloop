@@ -8,6 +8,7 @@ import { buildPlanningStarterPrompt } from "@/lib/planning-starter";
 import {
   hasReviewablePlanUpdate,
   listReviewablePlanProposals,
+  mergeReviewableProposalPatches,
   type ReviewablePlanProposal
 } from "@/lib/reviewable-plan-patch";
 import type { ConversationMessage, ConversationMode, GoalStatus } from "@/lib/types/domain";
@@ -106,6 +107,9 @@ export function ChatPanel({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [applyingProposalId, setApplyingProposalId] = useState<string | null>(null);
   const [appliedProposalIds, setAppliedProposalIds] = useState<string[]>([]);
+  const [selectedProposalIdsByMessage, setSelectedProposalIdsByMessage] = useState<
+    Record<string, string[]>
+  >({});
 
   const helperCopy = useMemo(() => modeMeta[mode].helper, [mode]);
   const planningTurns = userTurnCount(messages);
@@ -201,12 +205,51 @@ export function ChatPanel({
     }
   }
 
-  async function applyProposal(proposal: ReviewablePlanProposal) {
-    if (applyingProposalId) {
+  function selectedProposalIds(messageId: string, proposals: ReviewablePlanProposal[]) {
+    const explicit = selectedProposalIdsByMessage[messageId];
+
+    if (explicit) {
+      return explicit.filter((proposalId) =>
+        proposals.some((proposal) => proposal.id === proposalId)
+      );
+    }
+
+    return proposals
+      .filter((proposal) => !appliedProposalIds.includes(proposal.id))
+      .map((proposal) => proposal.id);
+  }
+
+  function toggleProposalSelection(messageId: string, proposals: ReviewablePlanProposal[], proposalId: string) {
+    setSelectedProposalIdsByMessage((current) => {
+      const existing = current[messageId] ?? selectedProposalIds(messageId, proposals);
+      const next = existing.includes(proposalId)
+        ? existing.filter((id) => id !== proposalId)
+        : [...existing, proposalId];
+
+      return {
+        ...current,
+        [messageId]: next
+      };
+    });
+  }
+
+  async function applySelectedProposals(
+    messageId: string,
+    proposals: ReviewablePlanProposal[]
+  ) {
+    const selectedIds = selectedProposalIds(messageId, proposals).filter(
+      (proposalId) => !appliedProposalIds.includes(proposalId)
+    );
+
+    if (!selectedIds.length || applyingProposalId) {
       return;
     }
 
-    setApplyingProposalId(proposal.id);
+    const selectedProposals = proposals.filter((proposal) =>
+      selectedIds.includes(proposal.id)
+    );
+
+    setApplyingProposalId(messageId);
     setError(null);
     setCheckpointNotice(null);
 
@@ -215,8 +258,8 @@ export function ChatPanel({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          patch: proposal.patch,
-          sourceMessageId: proposal.id
+          patch: mergeReviewableProposalPatches(selectedProposals),
+          sourceMessageId: selectedIds.join(",")
         })
       });
       const payload = await readJsonSafely(response);
@@ -225,8 +268,16 @@ export function ChatPanel({
         throw new Error(payload.error ?? "Unable to update the plan.");
       }
 
-      setAppliedProposalIds((current) => [...current, proposal.id]);
-      setCheckpointNotice("Plan artifact updated.");
+      setAppliedProposalIds((current) => [...current, ...selectedIds]);
+      setSelectedProposalIdsByMessage((current) => ({
+        ...current,
+        [messageId]: []
+      }));
+      setCheckpointNotice(
+        selectedIds.length === 1
+          ? "1 plan update approved."
+          : `${selectedIds.length} plan updates approved.`
+      );
       router.push(`/workspace/goals/${goalId}`);
       router.refresh();
     } catch (caught) {
@@ -256,6 +307,13 @@ export function ChatPanel({
               message.role === "assistant"
                 ? listReviewablePlanProposals(message.planPatch)
                 : [];
+            const selectedIds = selectedProposalIds(message.id, proposals);
+            const selectedCount = selectedIds.filter((proposalId) =>
+              proposals.some(
+                (proposal) =>
+                  proposal.id === proposalId && !appliedProposalIds.includes(proposal.id)
+              )
+            ).length;
 
             return (
               <div key={message.id} className="message-group">
@@ -273,36 +331,59 @@ export function ChatPanel({
                     <div className="message-markdown">{renderChatMarkdown(message.content)}</div>
                   )}
                 </div>
-                {proposals.map((proposal) => {
-                  const isApplied = appliedProposalIds.includes(proposal.id);
-
-                  return (
-                    <div key={proposal.id} className="proposal-card">
-                      <div>
-                        <span className="eyebrow">Suggested plan update</span>
-                        <h4>{proposal.label}</h4>
-                        <p>{proposal.preview}</p>
-                      </div>
-                      <div className="inline-actions">
-                        <Button
-                          disabled={isApplied || applyingProposalId === proposal.id}
-                          onClick={() => applyProposal(proposal)}
-                          type="button"
-                          variant="secondary"
-                        >
-                          {isApplied
-                            ? "Updated"
-                            : applyingProposalId === proposal.id
-                              ? "Updating..."
-                              : "Update plan"}
-                        </Button>
-                        <span className="subtle">
-                          Review first. Nothing changes until you confirm.
-                        </span>
-                      </div>
+                {proposals.length ? (
+                  <div className="proposal-batch">
+                    <div className="proposal-batch-header">
+                      <span className="eyebrow">Suggested plan updates</span>
+                      <span className="subtle">{selectedCount} selected</span>
                     </div>
-                  );
-                })}
+                    <div className="proposal-grid">
+                      {proposals.map((proposal) => {
+                        const isApplied = appliedProposalIds.includes(proposal.id);
+                        const isSelected = selectedIds.includes(proposal.id) && !isApplied;
+
+                        return (
+                          <button
+                            key={proposal.id}
+                            className={`proposal-tile${isSelected ? " selected" : ""}${isApplied ? " applied" : ""}`}
+                            disabled={isApplied}
+                            onClick={() =>
+                              toggleProposalSelection(message.id, proposals, proposal.id)
+                            }
+                            type="button"
+                          >
+                            <div className="proposal-tile-topline">
+                              <span className="proposal-tile-label">{proposal.label}</span>
+                              <span
+                                aria-hidden="true"
+                                className={`proposal-tile-toggle${isSelected ? " selected" : ""}${isApplied ? " applied" : ""}`}
+                              />
+                            </div>
+                            <p className="proposal-tile-preview">{proposal.preview}</p>
+                            <span className="proposal-tile-meta">
+                              {isApplied ? "Approved" : isSelected ? "Selected" : "Not selected"}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <div className="proposal-batch-actions">
+                      <Button
+                        disabled={!selectedCount || applyingProposalId === message.id}
+                        onClick={() => applySelectedProposals(message.id, proposals)}
+                        type="button"
+                        variant="secondary"
+                      >
+                        {applyingProposalId === message.id
+                          ? "Approving..."
+                          : `Approve selected${selectedCount ? ` (${selectedCount})` : ""}`}
+                      </Button>
+                      <span className="subtle">
+                        Choose the pieces you want to keep. Nothing changes until you approve.
+                      </span>
+                    </div>
+                  </div>
+                ) : null}
               </div>
             );
           })
@@ -359,7 +440,9 @@ export function ChatPanel({
               tabIndex={0}
               title="Tired? You can take a break and come back later."
             >
-              <span aria-hidden="true">||</span>
+              <span aria-hidden="true" className="break-save-mark">
+                i
+              </span>
               <span className="break-save-tooltip">
                 {latestPatch
                   ? "Tired? You can take a break here. Your latest suggested plan update will still be waiting when you come back."

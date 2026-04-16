@@ -1,4 +1,7 @@
+"use client";
+
 import Link from "next/link";
+import { useEffect, useMemo, useState } from "react";
 import type { IfThenStatement, ImplementationPlan } from "@/lib/types/domain";
 
 type IfThenFocusCardProps = {
@@ -6,19 +9,88 @@ type IfThenFocusCardProps = {
   plan: ImplementationPlan | null;
 };
 
+const autoRotateMs = 10000;
+
 export function IfThenFocusCard({ goalId, plan }: IfThenFocusCardProps) {
-  const statement = plan?.ifThenStatements[0];
-  const hasCreatedIfThen = Boolean(statement && !isPlaceholderIfThen(statement));
+  const statements = useMemo(
+    () => (plan?.ifThenStatements ?? []).filter((statement) => !isPlaceholderIfThen(statement)),
+    [plan]
+  );
+  const hasCreatedIfThen = statements.length > 0;
+  const [activeIndex, setActiveIndex] = useState(0);
+
+  useEffect(() => {
+    if (activeIndex > statements.length - 1) {
+      setActiveIndex(0);
+    }
+  }, [activeIndex, statements.length]);
+
+  useEffect(() => {
+    if (statements.length < 2) {
+      return;
+    }
+
+    const timer = window.setInterval(() => {
+      setActiveIndex((current) => (current + 1) % statements.length);
+    }, autoRotateMs);
+
+    return () => window.clearInterval(timer);
+  }, [statements.length]);
+
+  const statement = statements[activeIndex];
+  const canRotate = statements.length > 1;
+
+  function goToPrevious() {
+    setActiveIndex((current) => (current - 1 + statements.length) % statements.length);
+  }
+
+  function goToNext() {
+    setActiveIndex((current) => (current + 1) % statements.length);
+  }
 
   return (
     <section className="if-then-focus" aria-label="Primary if-then implementation plan">
-      <div>
-        <span className="eyebrow">Main takeaway</span>
-        <h2>{hasCreatedIfThen ? "Your if-then plan" : "If-then not created yet"}</h2>
+      <div className="if-then-focus-header">
+        <div>
+          <span className="eyebrow">Main takeaway</span>
+          <h2>{hasCreatedIfThen ? "Your if-then plan" : "If-then not created yet"}</h2>
+        </div>
+        {canRotate ? (
+          <div className="if-then-carousel-controls" aria-label="If-then carousel controls">
+            <button
+              aria-label="Show previous if-then"
+              className="if-then-carousel-button"
+              onClick={goToPrevious}
+              type="button"
+            >
+              ‹
+            </button>
+            <div className="if-then-carousel-status">
+              {statements.map((item, index) => (
+                <button
+                  key={item.id}
+                  aria-label={`Show if-then ${index + 1}`}
+                  aria-pressed={index === activeIndex}
+                  className={`if-then-carousel-dot ${index === activeIndex ? "active" : ""}`}
+                  onClick={() => setActiveIndex(index)}
+                  type="button"
+                />
+              ))}
+            </div>
+            <button
+              aria-label="Show next if-then"
+              className="if-then-carousel-button"
+              onClick={goToNext}
+              type="button"
+            >
+              ›
+            </button>
+          </div>
+        ) : null}
       </div>
 
       {hasCreatedIfThen && statement ? (
-        <div className="if-then-focus-grid">
+        <div key={statement.id} className="if-then-focus-grid appear">
           <div className="if-then-focus-cell">
             <span>If</span>
             <strong>{statement.cue}</strong>

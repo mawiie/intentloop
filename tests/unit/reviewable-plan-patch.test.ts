@@ -3,7 +3,8 @@ import {
   inferReviewablePlanPatchFromContent,
   getReviewablePlanPatch,
   hasReviewablePlanUpdate,
-  listReviewablePlanProposals
+  listReviewablePlanProposals,
+  mergeReviewableProposalPatches
 } from "@/lib/reviewable-plan-patch";
 
 describe("reviewable plan patch gating", () => {
@@ -99,7 +100,37 @@ describe("reviewable plan patch gating", () => {
     });
 
     expect(proposals).toHaveLength(2);
-    expect(proposals[0]?.label).toBe("Save if-then plan");
-    expect(proposals[1]?.label).toBe("Save degraded mode");
+    expect(proposals[0]?.label).toBe("If-then");
+    expect(proposals[1]?.label).toBe("Degraded mode");
+  });
+
+  it("merges selected reviewable proposals into one patch", () => {
+    const proposals = listReviewablePlanProposals({
+      identityAnchor: "Someone who follows through calmly.",
+      ifThenStatements: [
+        {
+          id: "ifthen_1",
+          cue: "After dinner",
+          response: "I will put my phone on the charger",
+          firstAction: "Stand up from the couch",
+          environmentSetup: "Charger stays in the kitchen"
+        }
+      ],
+      degradedModePlans: [
+        {
+          id: "degraded_1",
+          title: "Portable phone home",
+          trigger: "When I am away from the kitchen charger",
+          minimumAction: "Use the pouch in my bag instead"
+        }
+      ]
+    });
+
+    const merged = mergeReviewableProposalPatches(proposals);
+
+    expect(merged.identityAnchor).toBe("Someone who follows through calmly.");
+    expect(merged.ifThenStatements).toHaveLength(1);
+    expect(merged.degradedModePlans).toHaveLength(1);
+    expect(merged.frictionAudit).toBeUndefined();
   });
 });
