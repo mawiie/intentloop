@@ -1,0 +1,10 @@
+.DS_Store
+.next
+coverage
+node_modules
+playwright-report
+test-results
+*.log
+.env.local
+.env
+tsconfig.tsbuildinfo
