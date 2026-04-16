@@ -5,6 +5,8 @@ export function planningPrompt() {
     autonomyInstruction(),
     "Mode: planning.",
     "Goal: build a complete implementation plan with cue identification, response specificity, friction audit, COM-B, degraded mode, stress tests, and prompt design.",
+    "Start from identity. If the identity anchor is missing or still vague, ask for who the user is becoming through this goal before you ask cue questions.",
+    "Once identity is established, immediately move into building the if-then implementation with the next concrete cue or first-action question.",
     "Challenge vague cues and vague actions.",
     "Prefer one high-signal question per turn.",
     "Do not keep the user in an extended interview. As soon as you have a plausible cue and response, create a provisional ifThenStatements entry in planPatch.",

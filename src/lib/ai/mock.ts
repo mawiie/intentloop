@@ -180,6 +180,7 @@ export class MockAIProvider implements AIProvider {
         }
       ],
       followUpQuestions: [
+        "What specific moment or situation usually happens right before this goal matters most?",
         "What will physically need to be ready before the cue fires?",
         "What is the smallest version of this behavior on a low-capacity day?",
         "How should the user be reminded without adding pressure?"

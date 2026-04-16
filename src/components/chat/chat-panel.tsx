@@ -2,6 +2,7 @@
 
 import { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
+import { buildPlanningStarterPrompt } from "@/lib/planning-starter";
 import type {
   ConversationMessage,
   ConversationMode,
@@ -14,6 +15,8 @@ import { Textarea } from "@/components/shared/field";
 type ChatPanelProps = {
   goalId: string;
   goalStatus: GoalStatus;
+  identityAnchor?: string | null;
+  followUpQuestions?: string[];
   initialMessages: ConversationMessage[];
 };
 
@@ -131,6 +134,8 @@ function latestAssistantPatch(messages: ConversationMessage[]) {
 export function ChatPanel({
   goalId,
   goalStatus,
+  identityAnchor,
+  followUpQuestions,
   initialMessages
 }: ChatPanelProps) {
   const router = useRouter();
@@ -330,7 +335,9 @@ export function ChatPanel({
           })
         ) : (
           <div className="message assistant">
-            Ready to build your plan? Let's start with what matters to you.
+            {mode === "planning"
+              ? buildPlanningStarterPrompt(identityAnchor, followUpQuestions ?? [])
+              : "Tell me a little about what you want to make easier to follow through on."}
           </div>
         )}
       </div>

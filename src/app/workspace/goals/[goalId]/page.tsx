@@ -63,6 +63,7 @@ export default async function GoalWorkspacePage({ params, searchParams }: PagePr
         <div className="workspace-content">
           <GoalMasthead
             goalId={record.goal.id}
+            identityAnchor={record.goal.identityAnchor || record.plan?.identityAnchor}
             status={record.goal.status}
             title={record.goal.title}
           />
@@ -95,6 +96,8 @@ export default async function GoalWorkspacePage({ params, searchParams }: PagePr
               <ChatPanel
                 goalId={record.goal.id}
                 goalStatus={record.goal.status}
+                identityAnchor={record.goal.identityAnchor || record.plan?.identityAnchor}
+                followUpQuestions={record.research?.followUpQuestions ?? []}
                 initialMessages={initialMessages}
               />
             </div>

@@ -81,7 +81,7 @@ export function ResearchStatusCard({
         setFeedback("Research queued in the background. I’ll check for the finished context.");
       } else {
         setResearchState("complete");
-        setFeedback("Research prepared. You can move into plan building now.");
+        setFeedback("Research prepared. Chat now opens with an identity-first planning question.");
       }
 
       router.refresh();

@@ -2,19 +2,27 @@
 
 import { useState } from "react";
 import Link from "next/link";
+import { buildIdentityJourneyLine } from "@/lib/planning-starter";
 import type { GoalStatus } from "@/lib/types/domain";
 import { GoalLifecycleBar } from "@/components/goal-lifecycle-bar";
 import { StatusPill } from "@/components/shared/status-pill";
 
 type GoalMastheadProps = {
   goalId: string;
+  identityAnchor?: string | null;
   status: GoalStatus;
   title: string;
 };
 
-export function GoalMasthead({ goalId, status, title }: GoalMastheadProps) {
+export function GoalMasthead({
+  goalId,
+  identityAnchor,
+  status,
+  title
+}: GoalMastheadProps) {
   const [isOpen, setIsOpen] = useState(false);
   const progressId = `goal-progress-${goalId}`;
+  const identityJourneyLine = buildIdentityJourneyLine(identityAnchor);
 
   return (
     <section
@@ -22,9 +30,18 @@ export function GoalMasthead({ goalId, status, title }: GoalMastheadProps) {
       aria-label="Current goal"
     >
       <div className="goal-masthead-summary">
-        <div className="goal-masthead-titleline">
-          <span className="eyebrow">Current goal</span>
-          <h1 className="workspace-title">{title}</h1>
+        <div className="goal-masthead-copy">
+          <div className="goal-masthead-titleline">
+            <span className="eyebrow">Current goal</span>
+            <h1 className="workspace-title">{title}</h1>
+          </div>
+
+          {identityJourneyLine ? (
+            <div className="goal-identity-anchor" aria-label="Identity anchor">
+              <span className="subtle">Who you are becoming</span>
+              <strong>{identityJourneyLine}</strong>
+            </div>
+          ) : null}
         </div>
 
         <div className="goal-masthead-actions">

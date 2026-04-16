@@ -3,6 +3,7 @@ import { createGoalForUser, getGoalRecord } from "@/lib/services/goals";
 import { runResearchPipeline } from "@/lib/services/research";
 import { sendConversationMessage } from "@/lib/services/conversation";
 import { applyPlanPatchForUser } from "@/lib/services/plan-patches";
+import { getRepository } from "@/lib/data";
 import type { UserProfile } from "@/lib/types/domain";
 
 function createUser(id: string): UserProfile {
@@ -34,9 +35,18 @@ describe("conversation flow", () => {
     const recordAfterOnboarding = await getGoalRecord(user.id, goal.id);
     expect(recordAfterOnboarding?.goal.goalText).toContain("I want to run");
 
-    await runResearchPipeline(user, onboarding.goal);
+    const researchResult = await runResearchPipeline(user, onboarding.goal);
     const recordAfterResearch = await getGoalRecord(user.id, goal.id);
     expect(recordAfterResearch?.goal.status).toBe("plan_building");
+
+    const repository = await getRepository();
+    const planningSession = await repository.getOrCreateSession(user.id, goal.id, "planning");
+    const planningMessages = await repository.listMessages(planningSession.id);
+
+    expect(researchResult.research.followUpQuestions[0]).toContain("specific moment");
+    expect(planningMessages[0]?.role).toBe("assistant");
+    expect(planningMessages[0]?.content).toContain("Let's keep your why in view");
+    expect(planningMessages[0]?.content).toContain("Now let's start building the if-then implementation");
 
     const planning = await sendConversationMessage(
       user,

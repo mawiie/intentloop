@@ -602,6 +602,12 @@ summary:focus-visible {
   gap: 16px;
 }
 
+.goal-masthead-copy {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+}
+
 .goal-masthead-titleline {
   display: flex;
   align-items: center;
@@ -613,6 +619,25 @@ summary:focus-visible {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.goal-identity-anchor {
+  display: grid;
+  gap: 6px;
+  max-width: 780px;
+  padding: 14px 16px;
+  border-radius: 18px;
+  background: rgba(124, 145, 133, 0.1);
+  border: 1px solid rgba(124, 145, 133, 0.24);
+}
+
+.goal-identity-anchor strong {
+  color: var(--ink);
+  font-family: var(--font-serif);
+  font-size: clamp(1.05rem, 2vw, 1.45rem);
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: -0.02em;
 }
 
 .goal-masthead-actions {
@@ -1251,6 +1276,10 @@ summary:focus-visible {
   .goal-masthead-titleline {
     flex-direction: column;
     align-items: flex-start;
+  }
+
+  .goal-masthead-copy {
+    width: 100%;
   }
 
   .goal-masthead-actions {
