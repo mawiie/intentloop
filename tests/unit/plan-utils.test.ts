@@ -3,7 +3,8 @@ import type { Goal } from "@/lib/types/domain";
 import {
   computePlanSpecificity,
   createEmptyPlan,
-  mergePlanPatch
+  mergePlanPatch,
+  nextGoalStatus
 } from "@/lib/services/plan-utils";
 
 const goal: Goal = {
@@ -51,5 +52,22 @@ describe("plan utils", () => {
     });
 
     expect(computePlanSpecificity(plan)).toBeGreaterThan(45);
+  });
+
+  it("switches to planned once at least one if-then is saved", () => {
+    const status = nextGoalStatus("plan_building", {
+      status: "plan_building",
+      ifThenStatements: [
+        {
+          id: "ifthen_1",
+          cue: "After dinner",
+          response: "I will put my phone on the charger",
+          firstAction: "Stand up from the couch",
+          environmentSetup: "Charger stays in the kitchen"
+        }
+      ]
+    });
+
+    expect(status).toBe("planned");
   });
 });

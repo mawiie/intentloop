@@ -107,6 +107,7 @@ export function ChatPanel({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [applyingProposalId, setApplyingProposalId] = useState<string | null>(null);
   const [appliedProposalIds, setAppliedProposalIds] = useState<string[]>([]);
+  const [approvedBatchCounts, setApprovedBatchCounts] = useState<Record<string, number>>({});
   const [selectedProposalIdsByMessage, setSelectedProposalIdsByMessage] = useState<
     Record<string, string[]>
   >({});
@@ -269,6 +270,10 @@ export function ChatPanel({
       }
 
       setAppliedProposalIds((current) => [...current, ...selectedIds]);
+      setApprovedBatchCounts((current) => ({
+        ...current,
+        [messageId]: selectedIds.length
+      }));
       setSelectedProposalIdsByMessage((current) => ({
         ...current,
         [messageId]: []
@@ -307,6 +312,7 @@ export function ChatPanel({
               message.role === "assistant"
                 ? listReviewablePlanProposals(message.planPatch)
                 : [];
+            const approvedCount = approvedBatchCounts[message.id] ?? 0;
             const selectedIds = selectedProposalIds(message.id, proposals);
             const selectedCount = selectedIds.filter((proposalId) =>
               proposals.some(
@@ -333,55 +339,71 @@ export function ChatPanel({
                 </div>
                 {proposals.length ? (
                   <div className="proposal-batch">
-                    <div className="proposal-batch-header">
-                      <span className="eyebrow">Suggested plan updates</span>
-                      <span className="subtle">{selectedCount} selected</span>
-                    </div>
-                    <div className="proposal-grid">
-                      {proposals.map((proposal) => {
-                        const isApplied = appliedProposalIds.includes(proposal.id);
-                        const isSelected = selectedIds.includes(proposal.id) && !isApplied;
+                    {approvedCount ? (
+                      <div className="proposal-batch-confirmed">
+                        <span className="eyebrow">Plan updated</span>
+                        <strong>
+                          {approvedCount === 1
+                            ? "Updated 1 plan successfully."
+                            : `Updated ${approvedCount} plans successfully.`}
+                        </strong>
+                        <span className="subtle">
+                          This proposal batch has already been applied.
+                        </span>
+                      </div>
+                    ) : (
+                      <>
+                        <div className="proposal-batch-header">
+                          <span className="eyebrow">Suggested plan updates</span>
+                          <span className="subtle">{selectedCount} selected</span>
+                        </div>
+                        <div className="proposal-grid">
+                          {proposals.map((proposal) => {
+                            const isApplied = appliedProposalIds.includes(proposal.id);
+                            const isSelected = selectedIds.includes(proposal.id) && !isApplied;
 
-                        return (
-                          <button
-                            key={proposal.id}
-                            className={`proposal-tile${isSelected ? " selected" : ""}${isApplied ? " applied" : ""}`}
-                            disabled={isApplied}
-                            onClick={() =>
-                              toggleProposalSelection(message.id, proposals, proposal.id)
-                            }
+                            return (
+                              <button
+                                key={proposal.id}
+                                className={`proposal-tile${isSelected ? " selected" : ""}${isApplied ? " applied" : ""}`}
+                                disabled={isApplied}
+                                onClick={() =>
+                                  toggleProposalSelection(message.id, proposals, proposal.id)
+                                }
+                                type="button"
+                              >
+                                <div className="proposal-tile-topline">
+                                  <span className="proposal-tile-label">{proposal.label}</span>
+                                  <span
+                                    aria-hidden="true"
+                                    className={`proposal-tile-toggle${isSelected ? " selected" : ""}${isApplied ? " applied" : ""}`}
+                                  />
+                                </div>
+                                <p className="proposal-tile-preview">{proposal.preview}</p>
+                                <span className="proposal-tile-meta">
+                                  {isApplied ? "Approved" : isSelected ? "Selected" : "Not selected"}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                        <div className="proposal-batch-actions">
+                          <Button
+                            disabled={!selectedCount || applyingProposalId === message.id}
+                            onClick={() => applySelectedProposals(message.id, proposals)}
                             type="button"
+                            variant="secondary"
                           >
-                            <div className="proposal-tile-topline">
-                              <span className="proposal-tile-label">{proposal.label}</span>
-                              <span
-                                aria-hidden="true"
-                                className={`proposal-tile-toggle${isSelected ? " selected" : ""}${isApplied ? " applied" : ""}`}
-                              />
-                            </div>
-                            <p className="proposal-tile-preview">{proposal.preview}</p>
-                            <span className="proposal-tile-meta">
-                              {isApplied ? "Approved" : isSelected ? "Selected" : "Not selected"}
-                            </span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                    <div className="proposal-batch-actions">
-                      <Button
-                        disabled={!selectedCount || applyingProposalId === message.id}
-                        onClick={() => applySelectedProposals(message.id, proposals)}
-                        type="button"
-                        variant="secondary"
-                      >
-                        {applyingProposalId === message.id
-                          ? "Approving..."
-                          : `Approve selected${selectedCount ? ` (${selectedCount})` : ""}`}
-                      </Button>
-                      <span className="subtle">
-                        Choose the pieces you want to keep. Nothing changes until you approve.
-                      </span>
-                    </div>
+                            {applyingProposalId === message.id
+                              ? "Approving..."
+                              : `Approve selected${selectedCount ? ` (${selectedCount})` : ""}`}
+                          </Button>
+                          <span className="subtle">
+                            Choose the pieces you want to keep. Nothing changes until you approve.
+                          </span>
+                        </div>
+                      </>
+                    )}
                   </div>
                 ) : null}
               </div>

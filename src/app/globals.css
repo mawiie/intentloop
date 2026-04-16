@@ -1100,6 +1100,18 @@ summary:focus-visible {
   gap: 12px;
 }
 
+.proposal-batch-confirmed {
+  display: grid;
+  gap: 8px;
+  padding: 6px 2px;
+}
+
+.proposal-batch-confirmed strong {
+  color: var(--slate);
+  font-size: 18px;
+  line-height: 1.35;
+}
+
 .if-then-card {
   display: grid;
   grid-template-columns: auto 1fr;

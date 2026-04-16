@@ -65,5 +65,6 @@ describe("conversation flow", () => {
     );
 
     expect(applied.plan.ifThenStatements.length).toBeGreaterThan(0);
+    expect(applied.goal.status).toBe("planned");
   });
 });

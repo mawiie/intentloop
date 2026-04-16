@@ -135,16 +135,20 @@ export function nextGoalStatus(
   currentStatus: GoalStatus,
   patch: PlanPatch
 ): GoalStatus {
-  if (patch.status) {
-    return patch.status;
-  }
-
   if (patch.readyForResearch) {
     return "research_pending";
   }
 
   if (patch.readyForPlan) {
     return "planned";
+  }
+
+  if (patch.ifThenStatements?.length) {
+    return "planned";
+  }
+
+  if (patch.status) {
+    return patch.status;
   }
 
   if (currentStatus === "research_pending") {
