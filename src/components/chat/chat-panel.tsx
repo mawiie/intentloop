@@ -1,14 +1,16 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import type { KeyboardEvent } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
+import { renderChatMarkdown } from "@/lib/chat-markdown";
 import { buildPlanningStarterPrompt } from "@/lib/planning-starter";
-import type {
-  ConversationMessage,
-  ConversationMode,
-  GoalStatus,
-  PlanPatch
-} from "@/lib/types/domain";
+import {
+  hasReviewablePlanUpdate,
+  listReviewablePlanProposals,
+  type ReviewablePlanProposal
+} from "@/lib/reviewable-plan-patch";
+import type { ConversationMessage, ConversationMode, GoalStatus } from "@/lib/types/domain";
 import { Button } from "@/components/shared/button";
 import { Textarea } from "@/components/shared/field";
 
@@ -18,6 +20,10 @@ type ChatPanelProps = {
   identityAnchor?: string | null;
   followUpQuestions?: string[];
   initialMessages: ConversationMessage[];
+};
+
+type ChatMessage = ConversationMessage & {
+  pending?: boolean;
 };
 
 const planningBreakTurnThreshold = 8;
@@ -53,7 +59,7 @@ function modeForStatus(status: GoalStatus): ConversationMode {
   return "revision";
 }
 
-function userTurnCount(messages: ConversationMessage[]) {
+function userTurnCount(messages: ChatMessage[]) {
   return messages.filter((message) => message.role === "user").length;
 }
 
@@ -73,62 +79,13 @@ async function readJsonSafely(response: Response) {
   }
 }
 
-function proposalLabel(patch: PlanPatch) {
-  if (patch.ifThenStatements?.length) {
-    return patch.ifThenStatements.length > 1 ? "Update if-then plans" : "Update if-then plan";
-  }
-
-  if (patch.degradedModePlans?.length) {
-    return "Add low-capacity fallback";
-  }
-
-  if (patch.frictionAudit?.length) {
-    return "Add friction audit";
-  }
-
-  if (patch.stressTests?.length) {
-    return "Add stress test";
-  }
-
-  if (patch.promptDesign) {
-    return "Add prompt draft";
-  }
-
-  return "Update plan artifact";
-}
-
-function proposalPreview(patch: PlanPatch) {
-  const ifThen = patch.ifThenStatements?.[0];
-  if (ifThen) {
-    return `If ${ifThen.cue}, then ${ifThen.response}`;
-  }
-
-  const degraded = patch.degradedModePlans?.[0];
-  if (degraded) {
-    return `${degraded.title}: ${degraded.minimumAction}`;
-  }
-
-  const friction = patch.frictionAudit?.[0];
-  if (friction) {
-    return `${friction.obstacle} -> ${friction.mitigation}`;
-  }
-
-  const stress = patch.stressTests?.[0];
-  if (stress) {
-    return `${stress.scenario} -> ${stress.response}`;
-  }
-
-  if (patch.promptDesign) {
-    return patch.promptDesign.contentTemplate;
-  }
-
-  return patch.goalStatement ?? patch.contextSnapshot ?? "Apply this proposed update.";
-}
-
-function latestAssistantPatch(messages: ConversationMessage[]) {
+function latestAssistantPatch(messages: ChatMessage[]) {
   return [...messages]
     .reverse()
-    .find((message) => message.role === "assistant" && message.planPatch)?.planPatch;
+    .find(
+      (message) =>
+        message.role === "assistant" && hasReviewablePlanUpdate(message.planPatch)
+    )?.planPatch;
 }
 
 export function ChatPanel({
@@ -139,12 +96,13 @@ export function ChatPanel({
   initialMessages
 }: ChatPanelProps) {
   const router = useRouter();
-  const [messages, setMessages] = useState(initialMessages);
+  const streamRef = useRef<HTMLDivElement | null>(null);
+  const bottomRef = useRef<HTMLDivElement | null>(null);
+  const [messages, setMessages] = useState<ChatMessage[]>(initialMessages);
   const [value, setValue] = useState("");
   const mode = modeForStatus(goalStatus);
   const [error, setError] = useState<string | null>(null);
   const [checkpointNotice, setCheckpointNotice] = useState<string | null>(null);
-  const [checkpointDismissed, setCheckpointDismissed] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [applyingProposalId, setApplyingProposalId] = useState<string | null>(null);
   const [appliedProposalIds, setAppliedProposalIds] = useState<string[]>([]);
@@ -155,8 +113,32 @@ export function ChatPanel({
   const shouldOfferBreak =
     mode === "planning" &&
     goalStatus !== "planned" &&
-    planningTurns >= planningBreakTurnThreshold &&
-    !checkpointDismissed;
+    planningTurns >= planningBreakTurnThreshold;
+
+  useEffect(() => {
+    const frame = requestAnimationFrame(() => {
+      bottomRef.current?.scrollIntoView({
+        block: "end",
+        behavior: "smooth"
+      });
+    });
+
+    return () => cancelAnimationFrame(frame);
+  }, [messages.length]);
+
+  function handleComposerKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
+    if (event.key !== "Enter" || event.shiftKey) {
+      return;
+    }
+
+    event.preventDefault();
+
+    if (!value.trim() || isSubmitting) {
+      return;
+    }
+
+    void submit();
+  }
 
   async function submit() {
     const message = value.trim();
@@ -164,9 +146,34 @@ export function ChatPanel({
       return;
     }
 
+    const previousMessages = messages;
+    const optimisticUserId = `optimistic_user_${Date.now()}`;
+    const pendingAssistantId = `pending_assistant_${Date.now()}`;
+
     setIsSubmitting(true);
     setError(null);
     setCheckpointNotice(null);
+    setMessages((current) => [
+      ...current,
+      {
+        id: optimisticUserId,
+        sessionId: current.at(-1)?.sessionId ?? `pending_${goalId}`,
+        role: "user",
+        content: message,
+        planPatch: null,
+        createdAt: new Date().toISOString()
+      },
+      {
+        id: pendingAssistantId,
+        sessionId: current.at(-1)?.sessionId ?? `pending_${goalId}`,
+        role: "assistant",
+        content: "",
+        planPatch: null,
+        createdAt: new Date().toISOString(),
+        pending: true
+      }
+    ]);
+    setValue("");
 
     try {
       const response = await fetch(`/api/goals/${goalId}/chat`, {
@@ -183,41 +190,23 @@ export function ChatPanel({
         throw new Error(payload.error ?? "Something went wrong.");
       }
 
-      setMessages((current) => [
-        ...current,
-        {
-          id: `optimistic_user_${Date.now()}`,
-          sessionId: payload.session.id,
-          role: "user",
-          content: message,
-          planPatch: null,
-          createdAt: new Date().toISOString()
-        },
-        {
-          id: `optimistic_assistant_${Date.now()}`,
-          sessionId: payload.session.id,
-          role: "assistant",
-          content: payload.assistantMessage,
-          planPatch: payload.planPatch ?? null,
-          createdAt: new Date().toISOString()
-        }
-      ]);
-
-      setValue("");
+      setMessages(Array.isArray(payload.messages) ? (payload.messages as ChatMessage[]) : previousMessages);
       router.refresh();
     } catch (caught) {
+      setMessages(previousMessages);
+      setValue(message);
       setError(caught instanceof Error ? caught.message : "Unable to send message.");
     } finally {
       setIsSubmitting(false);
     }
   }
 
-  async function applyProposal(message: ConversationMessage) {
-    if (!message.planPatch || applyingProposalId) {
+  async function applyProposal(proposal: ReviewablePlanProposal) {
+    if (applyingProposalId) {
       return;
     }
 
-    setApplyingProposalId(message.id);
+    setApplyingProposalId(proposal.id);
     setError(null);
     setCheckpointNotice(null);
 
@@ -226,8 +215,8 @@ export function ChatPanel({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          patch: message.planPatch,
-          sourceMessageId: message.id
+          patch: proposal.patch,
+          sourceMessageId: proposal.id
         })
       });
       const payload = await readJsonSafely(response);
@@ -236,7 +225,7 @@ export function ChatPanel({
         throw new Error(payload.error ?? "Unable to update the plan.");
       }
 
-      setAppliedProposalIds((current) => [...current, message.id]);
+      setAppliedProposalIds((current) => [...current, proposal.id]);
       setCheckpointNotice("Plan artifact updated.");
       router.push(`/workspace/goals/${goalId}`);
       router.refresh();
@@ -258,88 +247,77 @@ export function ChatPanel({
             </p>
           </div>
         </div>
-
-        {shouldOfferBreak ? (
-          <div className="pause-nudge">
-            <span className="subtle">
-              Pause point: {latestPatch ? "apply the latest proposal, or keep going." : "ask for a saveable plan update when ready."}
-            </span>
-            <div className="inline-actions">
-              {latestPatch ? null : (
-                <Button
-                  disabled={isSubmitting}
-                  onClick={() => setValue("Can you package the current if-then as a plan update I can confirm?")}
-                  type="button"
-                  variant="ghost"
-                >
-                  Ask for update
-                </Button>
-              )}
-              <Button
-                disabled={isSubmitting}
-                onClick={() => setCheckpointDismissed(true)}
-                type="button"
-                variant="ghost"
-              >
-                Keep going
-              </Button>
-            </div>
-          </div>
-        ) : null}
-
-        {checkpointNotice ? <div className="notice">{checkpointNotice}</div> : null}
       </div>
 
-      <div className="chat-stream" aria-live="polite">
+      <div ref={streamRef} className="chat-stream" aria-live="polite">
         {messages.length ? (
           messages.map((message) => {
-            const hasProposal = message.role === "assistant" && message.planPatch;
-            const isApplied = appliedProposalIds.includes(message.id);
+            const proposals =
+              message.role === "assistant"
+                ? listReviewablePlanProposals(message.planPatch)
+                : [];
 
             return (
               <div key={message.id} className="message-group">
                 <div
-                  className={`message ${message.role}`}
+                  className={`message ${message.role}${message.pending ? " pending" : ""}`}
                   aria-label={message.role === "assistant" ? "IntentLoop message" : "Your message"}
                 >
-                  {message.content}
+                  {message.pending ? (
+                    <div className="typing-dots" aria-label="IntentLoop is thinking">
+                      <span />
+                      <span />
+                      <span />
+                    </div>
+                  ) : (
+                    <div className="message-markdown">{renderChatMarkdown(message.content)}</div>
+                  )}
                 </div>
-                {hasProposal ? (
-                  <div className="proposal-card">
-                    <div>
-                      <span className="eyebrow">Suggested plan update</span>
-                      <h4>{proposalLabel(message.planPatch!)}</h4>
-                      <p>{proposalPreview(message.planPatch!)}</p>
+                {proposals.map((proposal) => {
+                  const isApplied = appliedProposalIds.includes(proposal.id);
+
+                  return (
+                    <div key={proposal.id} className="proposal-card">
+                      <div>
+                        <span className="eyebrow">Suggested plan update</span>
+                        <h4>{proposal.label}</h4>
+                        <p>{proposal.preview}</p>
+                      </div>
+                      <div className="inline-actions">
+                        <Button
+                          disabled={isApplied || applyingProposalId === proposal.id}
+                          onClick={() => applyProposal(proposal)}
+                          type="button"
+                          variant="secondary"
+                        >
+                          {isApplied
+                            ? "Updated"
+                            : applyingProposalId === proposal.id
+                              ? "Updating..."
+                              : "Update plan"}
+                        </Button>
+                        <span className="subtle">
+                          Review first. Nothing changes until you confirm.
+                        </span>
+                      </div>
                     </div>
-                    <div className="inline-actions">
-                      <Button
-                        disabled={isApplied || applyingProposalId === message.id}
-                        onClick={() => applyProposal(message)}
-                        type="button"
-                        variant="secondary"
-                      >
-                        {isApplied
-                          ? "Updated"
-                          : applyingProposalId === message.id
-                            ? "Updating..."
-                            : "Update plan"}
-                      </Button>
-                      <span className="subtle">
-                        Review first. Nothing changes until you confirm.
-                      </span>
-                    </div>
-                  </div>
-                ) : null}
+                  );
+                })}
               </div>
             );
           })
         ) : (
           <div className="message assistant">
-            {mode === "planning"
-              ? buildPlanningStarterPrompt(identityAnchor, followUpQuestions ?? [])
-              : "Tell me a little about what you want to make easier to follow through on."}
+            <div className="message-markdown">
+              {renderChatMarkdown(
+                mode === "planning"
+                  ? buildPlanningStarterPrompt(identityAnchor, followUpQuestions ?? [])
+                  : "Tell me a little about what you want to make easier to follow through on."
+              )}
+            </div>
           </div>
         )}
+        <div ref={bottomRef} aria-hidden="true" />
       </div>
 
       <div className="chat-composer">
@@ -352,12 +330,14 @@ export function ChatPanel({
             placeholder="Type here..."
             value={value}
             onChange={(event) => setValue(event.target.value)}
+            onKeyDown={handleComposerKeyDown}
           />
         </div>
 
+        {checkpointNotice ? <div className="notice">{checkpointNotice}</div> : null}
         {error ? <div className="notice">{error}</div> : null}
 
-        <div className="inline-actions">
+        <div className="inline-actions chat-composer-actions">
           <Button
             aria-label="Send message"
             disabled={!value.trim() || isSubmitting}
@@ -368,9 +348,25 @@ export function ChatPanel({
           </Button>
           <span className="subtle">
             {isSubmitting
-              ? "The assistant is drafting a plan update proposal."
-              : "One detail is enough. Your work is saved as you go."}
+              ? "IntentLoop is drafting a reply."
+              : "Press Enter to send. Use Shift+Enter for a new line."}
           </span>
+          {shouldOfferBreak ? (
+            <div
+              aria-label="You can take a break and come back later"
+              className="break-save-trigger break-save-hint"
+              role="note"
+              tabIndex={0}
+              title="Tired? You can take a break and come back later."
+            >
+              <span aria-hidden="true">||</span>
+              <span className="break-save-tooltip">
+                {latestPatch
+                  ? "Tired? You can take a break here. Your latest suggested plan update will still be waiting when you come back."
+                  : "Tired? You can pause here and come back later to keep building."}
+              </span>
+            </div>
+          ) : null}
         </div>
       </div>
     </div>

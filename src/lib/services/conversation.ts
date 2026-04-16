@@ -10,6 +10,10 @@ import type {
   UserProfile
 } from "@/lib/types/domain";
 import { uniqueId } from "@/lib/utils";
+import {
+  getReviewablePlanPatch,
+  inferReviewablePlanPatchFromContent
+} from "@/lib/reviewable-plan-patch";
 import { applyPlanPatchForUser } from "@/lib/services/plan-patches";
 
 function buildContext(
@@ -103,6 +107,11 @@ export async function sendConversationMessage(
       ...previousMessages,
       userMessage
     ]);
+    const reviewablePlanPatch =
+      mode === "onboarding"
+        ? null
+        : getReviewablePlanPatch(turn.planPatch) ??
+          inferReviewablePlanPatchFromContent(turn.content, content);
 
     const assistantMessage: ConversationMessage = {
       id: uniqueId("msg"),
@@ -112,7 +121,7 @@ export async function sendConversationMessage(
         moderation.state === "medical" && moderation.message
           ? `${moderation.message}\n\n${turn.content}`
           : turn.content,
-      planPatch: turn.planPatch ?? null,
+      planPatch: reviewablePlanPatch,
       createdAt: new Date().toISOString()
     };
 
@@ -145,7 +154,10 @@ export async function sendConversationMessage(
       action: "conversation_turn",
       payload: {
         mode,
-        planPatch: Boolean(turn.planPatch),
+        planPatch: Boolean(reviewablePlanPatch),
+        rawPlanPatch: Boolean(turn.planPatch),
+        inferredPlanPatch:
+          Boolean(reviewablePlanPatch) && !Boolean(getReviewablePlanPatch(turn.planPatch)),
         planPatchApplied: Boolean(turn.planPatch && mode === "onboarding"),
         moderation: moderation.state
       },
@@ -162,7 +174,7 @@ export async function sendConversationMessage(
       assistantMessage: assistantMessage.content,
       plan: updatedPlan,
       goal: updatedGoal,
-      planPatch: mode === "onboarding" ? null : assistantMessage.planPatch,
+      planPatch: reviewablePlanPatch,
       session,
       messages: [...previousMessages, userMessage, assistantMessage]
     };

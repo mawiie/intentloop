@@ -41,6 +41,35 @@ describe("Anthropic conversation parsing", () => {
     expect(result.content).toBe("What is the first observable cue?");
     expect(result.planPatch?.contextSnapshot).toBe("The user is finding a cue.");
   });
+
+  it("salvages reviewable plan patches that are missing nested ids and helper fields", () => {
+    const result = parseConversationJson(
+      JSON.stringify({
+        content: "I've drafted an if-then and friction audit for you to confirm.",
+        summary: "Planning continued.",
+        planPatch: {
+          ifThenStatements: [
+            {
+              cue: "after dinner",
+              response: "I will put my phone on the charger in the kitchen"
+            }
+          ],
+          frictionAudit: [
+            {
+              obstacle: "Phone stays within reach on the couch",
+              mitigation: "Keep the charger in the kitchen instead"
+            }
+          ]
+        }
+      })
+    );
+
+    expect(result.planPatch?.ifThenStatements?.[0]?.id).toBeTruthy();
+    expect(result.planPatch?.ifThenStatements?.[0]?.firstAction).toContain(
+      "put my phone on the charger"
+    );
+    expect(result.planPatch?.frictionAudit?.[0]?.id).toBeTruthy();
+  });
 });
 
 describe("Anthropic research parsing", () => {

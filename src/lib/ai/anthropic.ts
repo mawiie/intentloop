@@ -16,13 +16,20 @@ import { planningPrompt } from "@/lib/prompts/planning";
 import { revisionPrompt } from "@/lib/prompts/revision";
 import { freeformPrompt } from "@/lib/prompts/freeform";
 import { planPatchSchema } from "@/lib/validation/plan";
+import { uniqueId } from "@/lib/utils";
 
 type AnthropicMessageResponse = {
   content?: Array<Record<string, any>>;
+  stop_reason?: string;
   error?: {
     message?: string;
     type?: string;
   };
+};
+
+type AnthropicMessage = {
+  role: "user" | "assistant";
+  content: string | Array<Record<string, any>>;
 };
 
 type ResearchJson = {
@@ -57,6 +64,77 @@ const planPatchKeys = new Set([
   "planSpecificityHint"
 ]);
 
+const proposePlanUpdateTool = {
+  name: "propose_plan_update",
+  description:
+    "Capture a concrete plan artifact update that should appear as confirmable cards in the UI. Use this only for reviewable plan artifacts the user can confirm, such as if-then statements, degraded mode plans, friction audits, or stress tests.",
+  input_schema: {
+    type: "object",
+    additionalProperties: false,
+    properties: {
+      title: { type: "string" },
+      goalStatement: { type: "string" },
+      identityAnchor: { type: "string" },
+      contextSnapshot: { type: "string" },
+      blockers: {
+        type: "array",
+        items: { type: "string" }
+      },
+      ifThenStatements: {
+        type: "array",
+        items: {
+          type: "object",
+          additionalProperties: false,
+          properties: {
+            id: { type: "string" },
+            cue: { type: "string" },
+            response: { type: "string" },
+            firstAction: { type: "string" },
+            environmentSetup: { type: "string" }
+          }
+        }
+      },
+      degradedModePlans: {
+        type: "array",
+        items: {
+          type: "object",
+          additionalProperties: false,
+          properties: {
+            id: { type: "string" },
+            title: { type: "string" },
+            trigger: { type: "string" },
+            minimumAction: { type: "string" }
+          }
+        }
+      },
+      frictionAudit: {
+        type: "array",
+        items: {
+          type: "object",
+          additionalProperties: false,
+          properties: {
+            id: { type: "string" },
+            obstacle: { type: "string" },
+            mitigation: { type: "string" }
+          }
+        }
+      },
+      stressTests: {
+        type: "array",
+        items: {
+          type: "object",
+          additionalProperties: false,
+          properties: {
+            id: { type: "string" },
+            scenario: { type: "string" },
+            response: { type: "string" }
+          }
+        }
+      }
+    }
+  }
+};
+
 function promptForMode(mode: ConversationMode) {
   switch (mode) {
     case "onboarding":
@@ -72,10 +150,12 @@ function promptForMode(mode: ConversationMode) {
 }
 
 function messageHistory(messages: ConversationMessage[]) {
-  return messages.map((message) => ({
-    role: message.role === "assistant" ? "assistant" : "user",
-    content: message.content
-  }));
+  return messages.map(
+    (message): AnthropicMessage => ({
+      role: message.role === "assistant" ? "assistant" : "user",
+      content: message.content
+    })
+  );
 }
 
 function textFromResponse(content: Array<Record<string, any>>) {
@@ -83,6 +163,74 @@ function textFromResponse(content: Array<Record<string, any>>) {
     .filter((block) => block.type === "text")
     .map((block) => String(block.text ?? ""))
     .join("");
+}
+
+function toolUseBlocks(content: Array<Record<string, any>>) {
+  return content.filter(
+    (block) => block.type === "tool_use" && block.name === proposePlanUpdateTool.name
+  );
+}
+
+function mergePlanPatches(patches: Array<PlanPatch | undefined>) {
+  const valid = patches.filter((patch): patch is PlanPatch => Boolean(patch));
+  if (!valid.length) {
+    return undefined;
+  }
+
+  return valid.reduce<PlanPatch>((merged, patch) => {
+    const next: PlanPatch = {
+      ...merged,
+      ...patch
+    };
+
+    next.blockers = patch.blockers ?? merged.blockers;
+    next.ifThenStatements = [
+      ...(merged.ifThenStatements ?? []),
+      ...(patch.ifThenStatements ?? [])
+    ];
+    next.degradedModePlans = [
+      ...(merged.degradedModePlans ?? []),
+      ...(patch.degradedModePlans ?? [])
+    ];
+    next.frictionAudit = [
+      ...(merged.frictionAudit ?? []),
+      ...(patch.frictionAudit ?? [])
+    ];
+    next.stressTests = [
+      ...(merged.stressTests ?? []),
+      ...(patch.stressTests ?? [])
+    ];
+
+    if (!next.ifThenStatements?.length) {
+      delete next.ifThenStatements;
+    }
+
+    if (!next.degradedModePlans?.length) {
+      delete next.degradedModePlans;
+    }
+
+    if (!next.frictionAudit?.length) {
+      delete next.frictionAudit;
+    }
+
+    if (!next.stressTests?.length) {
+      delete next.stressTests;
+    }
+
+    return next;
+  }, {});
+}
+
+function toolResultMessage(toolBlocks: Array<Record<string, any>>): AnthropicMessage {
+  return {
+    role: "user",
+    content: toolBlocks.map((block) => ({
+      type: "tool_result",
+      tool_use_id: block.id,
+      content:
+        "IntentLoop received this plan proposal. Continue with the plain-language reply to the user."
+    }))
+  };
 }
 
 function parseObjectCandidate<T>(raw: string): T | null {
@@ -132,11 +280,215 @@ function normalizePlanPatch(value: unknown): PlanPatch | undefined {
     const partial = planPatchSchema.safeParse({ [key]: patchValue });
     if (partial.success) {
       safePatch[key] = patchValue;
+      continue;
+    }
+
+    if (key === "ifThenStatements") {
+      const normalized = normalizeIfThenStatements(patchValue);
+      if (normalized?.length) {
+        safePatch[key] = normalized;
+      }
+      continue;
+    }
+
+    if (key === "degradedModePlans") {
+      const normalized = normalizeDegradedModePlans(patchValue);
+      if (normalized?.length) {
+        safePatch[key] = normalized;
+      }
+      continue;
+    }
+
+    if (key === "frictionAudit") {
+      const normalized = normalizeFrictionAudit(patchValue);
+      if (normalized?.length) {
+        safePatch[key] = normalized;
+      }
+      continue;
+    }
+
+    if (key === "stressTests") {
+      const normalized = normalizeStressTests(patchValue);
+      if (normalized?.length) {
+        safePatch[key] = normalized;
+      }
     }
   }
 
   const safeParsed = planPatchSchema.safeParse(safePatch);
   return safeParsed.success && Object.keys(safePatch).length ? safeParsed.data : undefined;
+}
+
+function normalizeString(value: unknown) {
+  if (typeof value !== "string") {
+    return undefined;
+  }
+
+  const normalized = value.trim();
+  return normalized.length ? normalized : undefined;
+}
+
+function deriveFirstAction(response: string) {
+  return response
+    .replace(/^I will\s+/i, "")
+    .replace(/^to\s+/i, "")
+    .trim()
+    .slice(0, 160);
+}
+
+function normalizeIfThenStatements(value: unknown): PlanPatch["ifThenStatements"] | undefined {
+  if (!Array.isArray(value)) {
+    return undefined;
+  }
+
+  const entries = value
+    .map((item) => {
+      if (!item || typeof item !== "object") {
+        return null;
+      }
+
+      const record = item as Record<string, unknown>;
+      const cue =
+        normalizeString(record.cue) ??
+        normalizeString(record.when) ??
+        normalizeString(record.trigger);
+      const response =
+        normalizeString(record.response) ??
+        normalizeString(record.then) ??
+        normalizeString(record.action);
+
+      if (!cue || !response) {
+        return null;
+      }
+
+      return {
+        id: normalizeString(record.id) ?? uniqueId("ifthen"),
+        cue,
+        response,
+        firstAction: normalizeString(record.firstAction) ?? deriveFirstAction(response),
+        environmentSetup:
+          normalizeString(record.environmentSetup) ??
+          "Put the needed object or environmental support in place before the cue happens."
+      };
+    })
+    .filter((item): item is NonNullable<typeof item> => Boolean(item));
+
+  return entries.length ? entries : undefined;
+}
+
+function normalizeDegradedModePlans(
+  value: unknown
+): PlanPatch["degradedModePlans"] | undefined {
+  if (!Array.isArray(value)) {
+    return undefined;
+  }
+
+  const entries = value
+    .map((item) => {
+      if (!item || typeof item !== "object") {
+        return null;
+      }
+
+      const record = item as Record<string, unknown>;
+      const title =
+        normalizeString(record.title) ??
+        normalizeString(record.name) ??
+        "Low-capacity version";
+      const trigger =
+        normalizeString(record.trigger) ??
+        normalizeString(record.when) ??
+        "When capacity is low";
+      const minimumAction =
+        normalizeString(record.minimumAction) ??
+        normalizeString(record.action) ??
+        normalizeString(record.response);
+
+      if (!minimumAction) {
+        return null;
+      }
+
+      return {
+        id: normalizeString(record.id) ?? uniqueId("degraded"),
+        title,
+        trigger,
+        minimumAction
+      };
+    })
+    .filter((item): item is NonNullable<typeof item> => Boolean(item));
+
+  return entries.length ? entries : undefined;
+}
+
+function normalizeFrictionAudit(value: unknown): PlanPatch["frictionAudit"] | undefined {
+  if (!Array.isArray(value)) {
+    return undefined;
+  }
+
+  const entries = value
+    .map((item) => {
+      if (!item || typeof item !== "object") {
+        return null;
+      }
+
+      const record = item as Record<string, unknown>;
+      const obstacle =
+        normalizeString(record.obstacle) ??
+        normalizeString(record.problem) ??
+        normalizeString(record.friction);
+      const mitigation =
+        normalizeString(record.mitigation) ??
+        normalizeString(record.solution) ??
+        normalizeString(record.support);
+
+      if (!obstacle || !mitigation) {
+        return null;
+      }
+
+      return {
+        id: normalizeString(record.id) ?? uniqueId("friction"),
+        obstacle,
+        mitigation
+      };
+    })
+    .filter((item): item is NonNullable<typeof item> => Boolean(item));
+
+  return entries.length ? entries : undefined;
+}
+
+function normalizeStressTests(value: unknown): PlanPatch["stressTests"] | undefined {
+  if (!Array.isArray(value)) {
+    return undefined;
+  }
+
+  const entries = value
+    .map((item) => {
+      if (!item || typeof item !== "object") {
+        return null;
+      }
+
+      const record = item as Record<string, unknown>;
+      const scenario =
+        normalizeString(record.scenario) ??
+        normalizeString(record.trigger) ??
+        normalizeString(record.when);
+      const response =
+        normalizeString(record.response) ??
+        normalizeString(record.plan) ??
+        normalizeString(record.action);
+
+      if (!scenario || !response) {
+        return null;
+      }
+
+      return {
+        id: normalizeString(record.id) ?? uniqueId("stress"),
+        scenario,
+        response
+      };
+    })
+    .filter((item): item is NonNullable<typeof item> => Boolean(item));
+
+  return entries.length ? entries : undefined;
 }
 
 function contentFromMalformedJson(raw: string) {
@@ -251,7 +603,7 @@ function contextBlock(context: AIConversationContext) {
 export class AnthropicAIProvider implements AIProvider {
   constructor(private readonly apiKey: string) {}
 
-  private async createMessage(body: Record<string, any>) {
+  private async createMessagePayload(body: Record<string, any>) {
     const response = await fetch("https://api.anthropic.com/v1/messages", {
       method: "POST",
       headers: {
@@ -285,7 +637,76 @@ export class AnthropicAIProvider implements AIProvider {
       throw new Error("Anthropic response did not include message content.");
     }
 
-    return payload.content;
+    return payload;
+  }
+
+  private async createMessage(body: Record<string, any>) {
+    const payload = await this.createMessagePayload(body);
+    return payload.content ?? [];
+  }
+
+  private async runConversationWithPlanTool(
+    mode: ConversationMode,
+    context: AIConversationContext,
+    messages: ConversationMessage[]
+  ): Promise<AIConversationTurn> {
+    const system = `${promptForMode(mode)}\n\nContext:\n${contextBlock(context)}`;
+    let requestMessages: AnthropicMessage[] = messageHistory(messages);
+    let latestText = "";
+    let mergedPatch: PlanPatch | undefined;
+
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const payload = await this.createMessagePayload({
+        model: env.ANTHROPIC_CONVERSATION_MODEL,
+        max_tokens: 1200,
+        system,
+        messages: requestMessages,
+        tools: [proposePlanUpdateTool]
+      });
+
+      const content = payload.content ?? [];
+      const text = textFromResponse(content).trim();
+      if (text) {
+        latestText = text;
+      }
+
+      const parsedTextPayload = parseObjectCandidate<ConversationJson>(text);
+      if (parsedTextPayload) {
+        mergedPatch = mergePlanPatches([
+          mergedPatch,
+          normalizePlanPatch(parsedTextPayload.planPatch ?? parsedTextPayload.plan_patch)
+        ]);
+        latestText = String(parsedTextPayload.content ?? "").trim() || latestText;
+      }
+
+      const toolCalls = toolUseBlocks(content);
+      if (!toolCalls.length) {
+        return {
+          content: latestText || "I drafted the next step.",
+          summary: parsedTextPayload?.summary ? String(parsedTextPayload.summary) : undefined,
+          planPatch: mergedPatch
+        };
+      }
+
+      mergedPatch = mergePlanPatches([
+        mergedPatch,
+        ...toolCalls.map((toolCall) => normalizePlanPatch(toolCall.input))
+      ]);
+
+      requestMessages = [
+        ...requestMessages,
+        {
+          role: "assistant",
+          content
+        },
+        toolResultMessage(toolCalls)
+      ];
+    }
+
+    return {
+      content: latestText || "I drafted the next step.",
+      planPatch: mergedPatch
+    };
   }
 
   async runConversation(
@@ -293,6 +714,10 @@ export class AnthropicAIProvider implements AIProvider {
     context: AIConversationContext,
     messages: ConversationMessage[]
   ): Promise<AIConversationTurn> {
+    if (mode !== "onboarding") {
+      return this.runConversationWithPlanTool(mode, context, messages);
+    }
+
     const content = await this.createMessage({
       model: env.ANTHROPIC_CONVERSATION_MODEL,
       max_tokens: 1200,
